@@ -1,2 +1,3 @@
 @echo off
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-batch-ai-review.ps1" %*
+rem Kept for older instructions - same as: install-addons.cmd -Addons ai
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-addons.ps1" -Addons ai %*

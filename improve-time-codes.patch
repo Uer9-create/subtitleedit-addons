@@ -1,0 +1,945 @@
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConvertConfig.cs b/src/ui/Features/Tools/BatchConvert/BatchConvertConfig.cs
+index d3b7210..db3add4 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConvertConfig.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConvertConfig.cs
+@@ -75,6 +75,7 @@ public class BatchConvertConfig
+     public SnapTimeCodesToFramesSettings SnapTimeCodesToFrames { get; set; }
+     public ConvertColorsToDialogSettings ConvertColorsToDialog { get; set; }
+     public RemoveUnicodeControlCharactersSettings RemoveUnicodeControlCharacters { get; set; }
++    public ImproveTimeCodesSettings ImproveTimeCodes { get; set; }
+     public RenumberSettings Renumber { get; set; }
+     public MergeContinuationLinesSettings MergeContinuationLines { get; set; }
+     public ConvertActorsSettings ConvertActors { get; set; }
+@@ -125,6 +126,7 @@ public class BatchConvertConfig
+         SnapTimeCodesToFrames = new SnapTimeCodesToFramesSettings();
+         ConvertColorsToDialog = new ConvertColorsToDialogSettings();
+         RemoveUnicodeControlCharacters = new RemoveUnicodeControlCharactersSettings();
++        ImproveTimeCodes = new ImproveTimeCodesSettings();
+         Renumber = new RenumberSettings();
+         MergeContinuationLines = new MergeContinuationLinesSettings();
+         ConvertActors = new ConvertActorsSettings();
+@@ -505,6 +507,11 @@ public class BatchConvertConfig
+         public bool IsActive { get; set; }
+     }
+ 
++    public class ImproveTimeCodesSettings
++    {
++        public bool IsActive { get; set; }
++    }
++
+     public class RunPluginSettings
+     {
+         public bool IsActive { get; set; }
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConvertFunction.cs b/src/ui/Features/Tools/BatchConvert/BatchConvertFunction.cs
+index c31ff80..1d259c7 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConvertFunction.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConvertFunction.cs
+@@ -47,6 +47,7 @@ public partial class BatchConvertFunction : ObservableObject
+             MakeFunction(BatchConvertFunctionType.ChangeFrameRate, Se.Language.General.ChangeFrameRate, ViewChangeFrameRate.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.ChangeSpeed, Se.Language.General.ChangeSpeed, ViewChangeSpeed.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.ChangeCasing, Se.Language.General.ChangeCasing, ViewChangeCasing.Make(vm), activeFunctions),
++            MakeFunction(BatchConvertFunctionType.ImproveTimeCodes, Se.Language.Tools.BatchConvert.ImproveTimeCodesTitle, ViewImproveTimeCodes.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.BeautifyTimeCodes, Se.Language.Tools.BeautifyTimeCodes.Title, ViewBeautifyTimeCodes.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.SnapTimeCodesToFrames, Se.Language.Main.Menu.SnapAllTimesToFrames, ViewSnapTimeCodesToFrames.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.BridgeGaps, Se.Language.General.BridgeGaps, ViewBridgeGaps.Make(vm), activeFunctions),
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConvertFunctionType.cs b/src/ui/Features/Tools/BatchConvert/BatchConvertFunctionType.cs
+index 9286d00..bf9fb6e 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConvertFunctionType.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConvertFunctionType.cs
+@@ -39,4 +39,5 @@ public enum BatchConvertFunctionType
+     ConvertActors,
+     RunPlugin,
+     MergeTranslationWithOriginal,
++    ImproveTimeCodes,
+ }
+\ No newline at end of file
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConvertViewModel.cs b/src/ui/Features/Tools/BatchConvert/BatchConvertViewModel.cs
+index cc6f5cd..501b3bf 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConvertViewModel.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConvertViewModel.cs
+@@ -4104,6 +4104,11 @@ public partial class BatchConvertViewModel : ObservableObject, IClosingCleanup
+                 IsActive = activeFunctions.Contains(BatchConvertFunctionType.RemoveUnicodeControlCharacters),
+             },
+ 
++            ImproveTimeCodes = new BatchConvertConfig.ImproveTimeCodesSettings
++            {
++                IsActive = activeFunctions.Contains(BatchConvertFunctionType.ImproveTimeCodes),
++            },
++
+             Renumber = new BatchConvertConfig.RenumberSettings
+             {
+                 IsActive = activeFunctions.Contains(BatchConvertFunctionType.Renumber),
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConverter.cs b/src/ui/Features/Tools/BatchConvert/BatchConverter.cs
+index 410fe45..0d11489 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConverter.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConverter.cs
+@@ -25,6 +25,8 @@ using Nikse.SubtitleEdit.UiLogic.BatchConvert;
+ using Nikse.SubtitleEdit.Features.Tools.ChangeCasing;
+ using Nikse.SubtitleEdit.Features.Tools.ConvertActors;
+ using Nikse.SubtitleEdit.Features.Tools.FixCommonErrors;
++using Nikse.SubtitleEdit.Features.Tools.ImproveTimeCodes;
++using Microsoft.Extensions.DependencyInjection;
+ using Nikse.SubtitleEdit.Features.Tools.MergeContinuationLines;
+ using Nikse.SubtitleEdit.Features.Tools.MergeSubtitlesWithSameTimeCodes;
+ using Nikse.SubtitleEdit.Features.Tools.MergeTwoSubtitles;
+@@ -2616,6 +2618,7 @@ public class BatchConverter : IBatchConverter, IFixCallbacks
+             if (mergeActive)
+             {
+                 s = await RunTextAndTimeCodeFunctions(s, item);
++                s = await ImproveTimeCodes(s, item, cancellationToken);
+                 s = BeautifyTimeCodes(s, item.FileName);
+                 s = SnapTimeCodesToFrames(s, item.FileName);
+                 s = await RunPlugin(s, item, cancellationToken);
+@@ -2647,6 +2650,7 @@ public class BatchConverter : IBatchConverter, IFixCallbacks
+                 s = AssaChangeResolution(s);
+                 s = AssaChangeStyle(s);
+                 s = AssaChangeStyleProperties(s);
++                s = await ImproveTimeCodes(s, item, cancellationToken);
+                 s = BeautifyTimeCodes(s, item.FileName);
+                 s = SnapTimeCodesToFrames(s, item.FileName);
+                 s = await RunPlugin(s, item, cancellationToken);
+@@ -2812,6 +2816,62 @@ public class BatchConverter : IBatchConverter, IFixCallbacks
+         return subtitle;
+     }
+ 
++    /// <summary>
++    /// Tools -> Improve time codes (forced alignment) against the video with the same name as the
++    /// subtitle file, with the settings last used in that window, accepting every suggested change.
++    /// </summary>
++    private async Task<Subtitle> ImproveTimeCodes(Subtitle subtitle, BatchConvertItem item, CancellationToken cancellationToken)
++    {
++        if (!_config.ImproveTimeCodes.IsActive || subtitle.Paragraphs.Count == 0)
++        {
++            return subtitle;
++        }
++
++        var l = Se.Language.Tools.BatchConvert;
++        if (!FindVideoFileName.TryFindVideoFileName(item.FileName, out var videoFileName))
++        {
++            throw new InvalidOperationException(l.ImproveTimeCodesNoVideo);
++        }
++
++        var shotChanges = new List<double>();
++        try
++        {
++            shotChanges = ShotChangesHelper.FromDisk(videoFileName) ?? new List<double>();
++        }
++        catch
++        {
++            // No cached shot changes for this video - align without snapping to them.
++        }
++
++        var paragraphs = subtitle.Paragraphs.OrderBy(p => p.StartTime.TotalMilliseconds).ToList();
++        var lines = paragraphs.Select(p => new SubtitleLineViewModel(p, subtitle.OriginalFormat)).ToList();
++        var language = LanguageAutoDetect.AutoDetectGoogleLanguage(subtitle);
++        var statusBefore = item.Status;
++
++        using var vm = new ImproveTimeCodesViewModel(Locator.Services.GetRequiredService<IWindowService>());
++        var (aligned, error) = await vm.AlignAndAcceptAllAsync(
++            lines, videoFileName, -1, language, shotChanges,
++            status => item.Status = string.IsNullOrEmpty(status) ? statusBefore : l.ImproveTimeCodesTitle + ": " + status,
++            cancellationToken);
++        item.Status = statusBefore;
++
++        if (aligned == null || aligned.Count != paragraphs.Count)
++        {
++            throw new InvalidOperationException(l.ImproveTimeCodesTitle + ": " + (error ?? Se.Language.General.Error));
++        }
++
++        for (var i = 0; i < paragraphs.Count; i++)
++        {
++            paragraphs[i].StartTime = new TimeCode(aligned[i].StartTime.TotalMilliseconds);
++            paragraphs[i].EndTime = new TimeCode(aligned[i].EndTime.TotalMilliseconds);
++        }
++
++        subtitle.Paragraphs.Clear();
++        subtitle.Paragraphs.AddRange(paragraphs);
++        subtitle.Renumber();
++        return subtitle;
++    }
++
+     private Subtitle RemoveUnicodeControlCharacters(Subtitle subtitle)
+     {
+         if (!_config.RemoveUnicodeControlCharacters.IsActive)
+diff --git a/src/ui/Features/Tools/BatchConvert/FunctionViews/ViewImproveTimeCodes.cs b/src/ui/Features/Tools/BatchConvert/FunctionViews/ViewImproveTimeCodes.cs
+new file mode 100644
+index 0000000..f383fb6
+--- /dev/null
++++ b/src/ui/Features/Tools/BatchConvert/FunctionViews/ViewImproveTimeCodes.cs
+@@ -0,0 +1,14 @@
++using Avalonia.Controls;
++using Nikse.SubtitleEdit.Logic.Config;
++using Nikse.SubtitleEdit.Logic;
++
++namespace Nikse.SubtitleEdit.Features.Tools.BatchConvert.FunctionViews;
++
++public static class ViewImproveTimeCodes
++{
++    public static Control Make(BatchConvertViewModel vm)
++    {
++        return FunctionViewChrome.MakePanel(vm, Se.Language.Tools.BatchConvert.ImproveTimeCodesTitle,
++            EditorChrome.MakeHint(Se.Language.Tools.BatchConvert.ImproveTimeCodesInfo));
++    }
++}
+diff --git a/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesRow.cs b/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesRow.cs
+index 1fb43d1..0778a43 100644
+--- a/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesRow.cs
++++ b/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesRow.cs
+@@ -46,6 +46,12 @@ public partial class ImproveTimeCodesRow : ObservableObject
+     /// </summary>
+     public bool NeedsCheck => _result is { } result && SubtitleRetimer.IsUnconfirmed(result.Status);
+ 
++    /// <summary>
++    /// What the aligner made of the line, untouched by ticking or a hand adjustment - so a line
++    /// stays in the "Show" filter's group while the user works on it.
++    /// </summary>
++    public SubtitleRetimer.LineStatus? ResultStatus => _result?.Status;
++
+     private readonly double _startSeconds;
+     private readonly double _endSeconds;
+     private readonly Action<ImproveTimeCodesRow> _applyChanged;
+@@ -169,6 +175,22 @@ public partial class ImproveTimeCodesRow : ObservableObject
+         };
+     }
+ 
++    /// <summary>
++    /// Ticks the line without the per-row callback, so "Accept all" can tick every line and the
++    /// caller rebuilds the aligned waveform once instead of once per line.
++    /// </summary>
++    public void SetApplyQuietly(bool value)
++    {
++        if (!IsChanged || Apply == value)
++        {
++            return;
++        }
++
++        _settingResult = true;
++        Apply = value;
++        _settingResult = false;
++    }
++
+     partial void OnApplyChanged(bool value)
+     {
+         if (!_settingResult)
+diff --git a/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesViewModel.cs b/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesViewModel.cs
+index 7a7d1dd..f2fa06c 100644
+--- a/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesViewModel.cs
++++ b/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesViewModel.cs
+@@ -64,6 +64,21 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+     [ObservableProperty] private bool _canGoPreviousToCheck;
+     [ObservableProperty] private bool _canGoNextToCheck;
+     [ObservableProperty] private bool _hasResult;
++    [ObservableProperty] private bool _canAcceptAll;
++    [ObservableProperty] private ObservableCollection<ImproveTimeCodesRow> _visibleRows = new();
++    [ObservableProperty] private bool _filterLargeMove;
++    [ObservableProperty] private bool _filterDisputed;
++    [ObservableProperty] private bool _filterShiftTooLarge;
++    [ObservableProperty] private bool _filterFailed;
++    [ObservableProperty] private string _filterAllText = string.Empty;
++    [ObservableProperty] private string _filterLargeMoveText = string.Empty;
++    [ObservableProperty] private string _filterDisputedText = string.Empty;
++    [ObservableProperty] private string _filterShiftTooLargeText = string.Empty;
++    [ObservableProperty] private string _filterFailedText = string.Empty;
++    [ObservableProperty] private bool _hasLargeMove;
++    [ObservableProperty] private bool _hasDisputed;
++    [ObservableProperty] private bool _hasShiftTooLarge;
++    [ObservableProperty] private bool _hasFailed;
+     [ObservableProperty] private AudioVisualizer? _audioVisualizerOriginal;
+     [ObservableProperty] private AudioVisualizer? _audioVisualizerAligned;
+ 
+@@ -172,6 +187,9 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+             Rows.Add(new ImproveTimeCodesRow(i, _originalSubtitles[i], OnRowApplyChanged));
+         }
+ 
++        UpdateFilterCounts();
++        RefreshVisibleRows();
++
+         RebuildAligned();
+ 
+         foreach (var option in ImproveTimeCodesAligners.Rank(languageCode))
+@@ -309,7 +327,11 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+         }
+     }
+ 
+-    partial void OnIsIdleChanged(bool value) => CanCheckWithSpeechToText = value && _isSpeechToTextLanguage;
++    partial void OnIsIdleChanged(bool value)
++    {
++        CanCheckWithSpeechToText = value && _isSpeechToTextLanguage;
++        UpdateCanAcceptAll();
++    }
+ 
+     partial void OnShowSpeechOnlyChanged(bool value)
+     {
+@@ -396,13 +418,26 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+             return;
+         }
+ 
++        // A fresh download asks for the build (CPU / Vulkan / CUDA) like Speech to text does -
++        // without this the download dialog silently takes its default, the Vulkan build.
++        // An update keeps the build already installed.
++        var variant = installedVariant;
++        if (variant == null)
++        {
++            variant = await CrispAsrDownloadHelper.PromptVariantAsync(Window, _engine.Name);
++            if (variant == null)
++            {
++                return;
++            }
++        }
++
+         await _windowService.ShowDialogAsync<DownloadSpeechToTextEngineWindow, DownloadSpeechToTextEngineViewModel>(
+             Window, viewModel =>
+             {
+                 viewModel.Engine = _engine;
+-                if (installedVariant != null)
++                if (installedVariant != null || CrispAsrDownloadHelper.HasVariantChoice)
+                 {
+-                    viewModel.CrispAsrWindowsVariant = installedVariant;
++                    viewModel.CrispAsrWindowsVariant = variant;
+                 }
+ 
+                 viewModel.StartDownload();
+@@ -421,6 +456,12 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+         }
+ 
+         var language = Se.Language.Video.AudioToText;
++        if (_headless)
++        {
++            _headlessError = string.Format(language.XNeedsNewerCrispAsr, InworldVoiceIsolatorModel.DisplayName, minimumVersion, installedVersion);
++            return false;
++        }
++
+         var answer = await MessageBox.Show(
+             Window!,
+             string.Format(language.UpdateXTitle, _engine.Name),
+@@ -475,6 +516,13 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+             return true;
+         }
+ 
++        if (_headless)
++        {
++            _headlessError = string.Format(Se.Language.Tools.BatchConvert.ImproveTimeCodesModelsMissingX,
++                string.Join(", ", missing.Select(m => m.DisplayName)));
++            return false;
++        }
++
+         var title = missing.Count == 1
+             ? string.Format(Se.Language.General.DownloadXQuestion, missing[0].DisplayName)
+             : string.Format(Se.Language.Video.TextToSpeech.DownloadXModelsQuestion, missing.Count);
+@@ -589,7 +637,7 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+     [RelayCommand]
+     private async Task Align()
+     {
+-        if (Window == null || SelectedAligner == null || IsAligning)
++        if ((Window == null && !_headless) || SelectedAligner == null || IsAligning)
+         {
+             return;
+         }
+@@ -598,6 +646,12 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+ 
+         if (!File.Exists(_engine.GetExecutable()))
+         {
++            if (_headless)
++            {
++                _headlessError = string.Format(Se.Language.Tools.BatchConvert.ImproveTimeCodesNotInstalledX, _engine.Name);
++                return;
++            }
++
+             await DownloadEngineAsync();
+             if (!File.Exists(_engine.GetExecutable()))
+             {
+@@ -624,7 +678,10 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+         var modelPath = _engine.GetModelForCmdLine(aligner.FileName);
+         var speechToTextModelPath = speechToTextModel == null ? null : _engine.GetModelForCmdLine(speechToTextModel.Name);
+ 
+-        SaveSettings();
++        if (!_headless)
++        {
++            SaveSettings();
++        }
+ 
+         var isolationFailed = false;
+         var speechToTextFailed = false;
+@@ -643,7 +700,14 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+             var audioFileName = Path.Combine(workFolder, "audio.wav");
+             if (!await ExtractAudioAsync(audioFileName, cancellationToken))
+             {
+-                await MessageBox.Show(Window, Se.Language.General.Error, l.ExtractAudioFailed, MessageBoxButtons.OK, MessageBoxIcon.Error);
++                if (_headless)
++                {
++                    _headlessError = l.ExtractAudioFailed;
++                }
++                else
++                {
++                    await MessageBox.Show(Window!, Se.Language.General.Error, l.ExtractAudioFailed, MessageBoxButtons.OK, MessageBoxIcon.Error);
++                }
+                 StatusText = l.Intro;
+                 return;
+             }
+@@ -772,13 +836,27 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+             // Always kept: the engine's own output is what a bug report needs.
+             Se.WriteToolsLog($"{exception.Message}{Environment.NewLine}{exception.Detail}", true);
+             StatusText = exception.Message;
+-            await MessageBox.Show(Window, Se.Language.General.Error, exception.Message, MessageBoxButtons.OK, MessageBoxIcon.Error);
++            if (_headless)
++            {
++                _headlessError = exception.Message;
++            }
++            else
++            {
++                await MessageBox.Show(Window!, Se.Language.General.Error, exception.Message, MessageBoxButtons.OK, MessageBoxIcon.Error);
++            }
+         }
+         catch (Exception exception)
+         {
+             Se.LogError(exception, "Improve time codes failed");
+             StatusText = exception.Message;
+-            await MessageBox.Show(Window, Se.Language.General.Error, exception.Message, MessageBoxButtons.OK, MessageBoxIcon.Error);
++            if (_headless)
++            {
++                _headlessError = exception.Message;
++            }
++            else
++            {
++                await MessageBox.Show(Window!, Se.Language.General.Error, exception.Message, MessageBoxButtons.OK, MessageBoxIcon.Error);
++            }
+         }
+         finally
+         {
+@@ -846,8 +924,11 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+ 
+         ProgressValue = 100;
+         HasResult = retimed.Count > 0;
++        UpdateCanAcceptAll();
++        UpdateFilterCounts();
++        RefreshVisibleRows();
+ 
+-        SelectedRow = Rows.FirstOrDefault(r => r.IsChanged);
++        SelectedRow = Rows.FirstOrDefault(r => r.IsChanged && PassesFilter(r));
+         if (SelectedRow == null)
+         {
+             UpdateChangeNavigation();
+@@ -967,6 +1048,7 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+         {
+             HasResult = Rows.Any(r => r.IsChanged && r.Apply);
+             UpdateChangeNavigation();
++            UpdateCanAcceptAll();
+         }
+     }
+ 
+@@ -993,14 +1075,175 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+         RebuildAligned();
+         HasResult = Rows.Any(r => r.IsChanged && r.Apply);
+         UpdateChangeNavigation();
++        UpdateCanAcceptAll();
+     }
+ 
+     private void OnRowApplyChanged(ImproveTimeCodesRow row)
+     {
+         RebuildAligned();
+         HasResult = Rows.Any(r => r.IsChanged && r.Apply);
++        UpdateCanAcceptAll();
++    }
++
++    /// <summary>
++    /// Ticks every line the aligner proposed a move for, including the ones it left unticked
++    /// for checking - for subtitles whose text is trusted and only the timing is being fixed.
++    /// Lines with no proposed move (already in place, no speech) have nothing to apply, and
++    /// lines speech-to-text heard where they already were ("Heard where it was") are left
++    /// unticked: the audio contradicts the aligner's move, so they keep their time.
++    /// </summary>
++    [RelayCommand]
++    private void AcceptAll()
++    {
++        if (IsAligning)
++        {
++            return;
++        }
++
++        var any = false;
++        foreach (var row in Rows)
++        {
++            if (IsAcceptable(row))
++            {
++                row.SetApplyQuietly(true);
++                any = true;
++            }
++        }
++
++        if (!any)
++        {
++            return;
++        }
++
++        // Settle makes room around the newly taken moves here.
++        RebuildAligned();
++        HasResult = Rows.Any(r => r.IsChanged && r.Apply);
++        CanAcceptAll = false;
++        StatusText = string.Empty;
++    }
++
++    // "Show" filter: with no group picked every line is listed; otherwise only the lines in the
++    // picked groups - the ones the aligner was not sure of - in time order.
++    private bool IsAnyFilter => FilterLargeMove || FilterDisputed || FilterShiftTooLarge || FilterFailed;
++
++    /// <summary>"All" is on when no group is picked; turning it on clears the groups.</summary>
++    public bool FilterAll
++    {
++        get => !IsAnyFilter;
++        set
++        {
++            if (value && IsAnyFilter)
++            {
++                _suspendFilterRefresh = true;
++                FilterLargeMove = false;
++                FilterDisputed = false;
++                FilterShiftTooLarge = false;
++                FilterFailed = false;
++                _suspendFilterRefresh = false;
++                RefreshVisibleRows();
++            }
++
++            // Clicking "All" while it is already on would untick it - keep it showing on.
++            OnPropertyChanged();
++        }
++    }
++
++    private bool _suspendFilterRefresh;
++
++    private bool PassesFilter(ImproveTimeCodesRow row)
++    {
++        if (!IsAnyFilter)
++        {
++            return true;
++        }
++
++        return row.ResultStatus switch
++        {
++            SubtitleRetimer.LineStatus.LargeMoveUnconfirmed => FilterLargeMove,
++            SubtitleRetimer.LineStatus.DisputedBySpeech => FilterDisputed,
++            SubtitleRetimer.LineStatus.ShiftTooLarge => FilterShiftTooLarge,
++            SubtitleRetimer.LineStatus.Failed => FilterFailed,
++            _ => false,
++        };
+     }
+ 
++    partial void OnFilterLargeMoveChanged(bool value) => OnFilterChanged();
++    partial void OnFilterDisputedChanged(bool value) => OnFilterChanged();
++    partial void OnFilterShiftTooLargeChanged(bool value) => OnFilterChanged();
++    partial void OnFilterFailedChanged(bool value) => OnFilterChanged();
++
++    private void OnFilterChanged()
++    {
++        if (!_suspendFilterRefresh)
++        {
++            RefreshVisibleRows();
++        }
++    }
++
++    private void UpdateFilterCounts()
++    {
++        var l = Se.Language.Tools.ImproveTimeCodes;
++        int CountOf(SubtitleRetimer.LineStatus status) => Rows.Count(r => r.ResultStatus == status);
++
++        var largeMove = CountOf(SubtitleRetimer.LineStatus.LargeMoveUnconfirmed);
++        var disputed = CountOf(SubtitleRetimer.LineStatus.DisputedBySpeech);
++        var shiftTooLarge = CountOf(SubtitleRetimer.LineStatus.ShiftTooLarge);
++        var failed = CountOf(SubtitleRetimer.LineStatus.Failed);
++
++        FilterAllText = string.Format(l.FilterAllX, Rows.Count);
++        FilterLargeMoveText = string.Format(l.FilterLargeMoveX, largeMove);
++        FilterDisputedText = string.Format(l.FilterDisputedX, disputed);
++        FilterShiftTooLargeText = string.Format(l.FilterShiftTooLargeX, shiftTooLarge);
++        FilterFailedText = string.Format(l.FilterFailedX, failed);
++        HasLargeMove = largeMove > 0;
++        HasDisputed = disputed > 0;
++        HasShiftTooLarge = shiftTooLarge > 0;
++        HasFailed = failed > 0;
++
++        // A fresh run can leave a picked group empty; drop those so the list isn't blank.
++        _suspendFilterRefresh = true;
++        FilterLargeMove &= HasLargeMove;
++        FilterDisputed &= HasDisputed;
++        FilterShiftTooLarge &= HasShiftTooLarge;
++        FilterFailed &= HasFailed;
++        _suspendFilterRefresh = false;
++    }
++
++    private void RefreshVisibleRows()
++    {
++        var selected = SelectedRow;
++        VisibleRows.Clear();
++        foreach (var row in Rows)
++        {
++            if (PassesFilter(row))
++            {
++                VisibleRows.Add(row);
++            }
++        }
++
++        OnPropertyChanged(nameof(FilterAll));
++
++        // Keep the selection when it is still listed, otherwise move to the first listed line.
++        if (selected != null && VisibleRows.Contains(selected))
++        {
++            SelectAndScroll(selected);
++        }
++        else if (IsAnyFilter)
++        {
++            SelectAndScroll(VisibleRows.FirstOrDefault());
++        }
++        else
++        {
++            UpdateChangeNavigation();
++            UpdateToCheckNavigation();
++        }
++    }
++
++    private void UpdateCanAcceptAll() => CanAcceptAll = IsIdle && Rows.Any(IsAcceptable);
++
++    private static bool IsAcceptable(ImproveTimeCodesRow row)
++        => row.IsChanged && !row.Apply && row.ResultStatus != SubtitleRetimer.LineStatus.DisputedBySpeech;
++
+     partial void OnSelectedRowChanged(ImproveTimeCodesRow? value)
+     {
+         UpdateChangeNavigation();
+@@ -1024,7 +1267,7 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+ 
+     private void UpdateChangeNavigation()
+     {
+-        var changed = Rows.Where(r => r.IsChanged).ToList();
++        var changed = Rows.Where(r => r.IsChanged && PassesFilter(r)).ToList();
+         var index = SelectedRow == null ? -1 : SelectedRow.Index;
+         CanGoPrevious = changed.Any(r => r.Index < index);
+         CanGoNext = changed.Any(r => r.Index > index);
+@@ -1033,7 +1276,7 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+         // the set Shift+F7/Shift+F8 steps through.
+         if (SelectedRow is { NeedsCheck: true })
+         {
+-            var toCheck = Rows.Where(r => r.NeedsCheck).ToList();
++            var toCheck = Rows.Where(r => r.NeedsCheck && PassesFilter(r)).ToList();
+             ChangePositionLabel = string.Format(Se.Language.General.ToCheckXOfY, toCheck.IndexOf(SelectedRow) + 1, toCheck.Count);
+             return;
+         }
+@@ -1046,7 +1289,7 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+ 
+     private void UpdateToCheckNavigation()
+     {
+-        var toCheck = Rows.Where(r => r.NeedsCheck).ToList();
++        var toCheck = Rows.Where(r => r.NeedsCheck && PassesFilter(r)).ToList();
+         var index = SelectedRow == null ? -1 : SelectedRow.Index;
+         CanGoPreviousToCheck = toCheck.Any(r => r.Index < index);
+         CanGoNextToCheck = toCheck.Any(r => r.Index > index);
+@@ -1056,28 +1299,28 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+     private void PreviousChange()
+     {
+         var index = SelectedRow?.Index ?? Rows.Count;
+-        SelectAndScroll(Rows.LastOrDefault(r => r.IsChanged && r.Index < index));
++        SelectAndScroll(Rows.LastOrDefault(r => r.IsChanged && PassesFilter(r) && r.Index < index));
+     }
+ 
+     [RelayCommand]
+     private void NextChange()
+     {
+         var index = SelectedRow?.Index ?? -1;
+-        SelectAndScroll(Rows.FirstOrDefault(r => r.IsChanged && r.Index > index));
++        SelectAndScroll(Rows.FirstOrDefault(r => r.IsChanged && PassesFilter(r) && r.Index > index));
+     }
+ 
+     [RelayCommand]
+     private void PreviousToCheck()
+     {
+         var index = SelectedRow?.Index ?? Rows.Count;
+-        SelectAndScroll(Rows.LastOrDefault(r => r.NeedsCheck && r.Index < index));
++        SelectAndScroll(Rows.LastOrDefault(r => r.NeedsCheck && PassesFilter(r) && r.Index < index));
+     }
+ 
+     [RelayCommand]
+     private void NextToCheck()
+     {
+         var index = SelectedRow?.Index ?? -1;
+-        SelectAndScroll(Rows.FirstOrDefault(r => r.NeedsCheck && r.Index > index));
++        SelectAndScroll(Rows.FirstOrDefault(r => r.NeedsCheck && PassesFilter(r) && r.Index > index));
+     }
+ 
+     private void SelectAndScroll(ImproveTimeCodesRow? row)
+@@ -1485,6 +1728,100 @@ public partial class ImproveTimeCodesViewModel : ObservableObject, IDisposable
+     /// <summary>The input lines, in input order, carrying the accepted new times.</summary>
+     public List<SubtitleLineViewModel> GetAlignedSubtitles() => new(_alignedSubtitles);
+ 
++    // Batch convert: the Align button's run without the window, followed by Accept all.
++    private bool _headless;
++    private string? _headlessError;
++    private Action<string>? _headlessStatus;
++
++    partial void OnStatusTextChanged(string value) => _headlessStatus?.Invoke(value);
++
++    /// <summary>
++    /// Aligns <paramref name="subtitles"/> (sorted by start time) against the video with the
++    /// settings last used in the Improve time codes window, and accepts every suggested change -
++    /// the lines to check included. Never asks anything: a missing engine or model is an error
++    /// for this file. Returns the lines in input order with their new times, or the error.
++    /// </summary>
++    public async Task<(List<SubtitleLineViewModel>? Lines, string? Error)> AlignAndAcceptAllAsync(
++        List<SubtitleLineViewModel> subtitles,
++        string videoFileName,
++        int audioTrackNumber,
++        string? languageCode,
++        List<double> shotChanges,
++        Action<string>? status,
++        CancellationToken cancellationToken)
++    {
++        _headless = true;
++        _headlessError = null;
++        _headlessStatus = status;
++        _videoFileName = videoFileName;
++        _audioTrackNumber = audioTrackNumber;
++        _languageCode = languageCode;
++        _isSpeechToTextLanguage = ImproveTimeCodesAligners.CanCheckWithSpeechToText(languageCode);
++        _shotChanges = new List<double>(shotChanges);
++        HasShotChanges = _shotChanges.Count > 0;
++        try
++        {
++            // Where the main window's "Show speech only" looks for the isolated speech waveform.
++            _speechPeakFileName = SpeechOnlyWaveform.GetPeakFileName(WavePeakGenerator2.GetPeakWaveFileName(videoFileName, audioTrackNumber));
++        }
++        catch
++        {
++            _speechPeakFileName = string.Empty;
++        }
++
++        _originalSubtitles.Clear();
++        _originalSubtitles.AddRange(subtitles.Select(p => new SubtitleLineViewModel(p)));
++        ResetAligned();
++        Rows.Clear();
++        for (var i = 0; i < _originalSubtitles.Count; i++)
++        {
++            Rows.Add(new ImproveTimeCodesRow(i, _originalSubtitles[i], OnRowApplyChanged));
++        }
++
++        RebuildAligned();
++
++        Aligners.Clear();
++        foreach (var option in ImproveTimeCodesAligners.Rank(languageCode))
++        {
++            option.IsInstalled = File.Exists(_engine.GetModelForCmdLine(option.FileName));
++            Aligners.Add(option);
++        }
++
++        var configured = Se.Settings.Tools.ImproveTimeCodes.Aligner;
++        SelectedAligner = Aligners.FirstOrDefault(a => a.Choice == configured && a.IsInstalled)
++                          ?? Aligners.FirstOrDefault(a => a.IsInstalled)
++                          ?? Aligners.FirstOrDefault();
++        if (SelectedAligner == null)
++        {
++            return (null, string.Format(Se.Language.Tools.BatchConvert.ImproveTimeCodesNotInstalledX, _engine.Name));
++        }
++
++        using (cancellationToken.Register(() =>
++               {
++                   try
++                   {
++                       _cancellation?.Cancel();
++                   }
++                   catch (ObjectDisposedException)
++                   {
++                       // The run finished in the meantime.
++                   }
++               }))
++        {
++            await Align();
++        }
++
++        _headlessStatus = null;
++        cancellationToken.ThrowIfCancellationRequested();
++        if (_headlessError != null)
++        {
++            return (null, _headlessError);
++        }
++
++        AcceptAll();
++        return (GetAlignedSubtitles(), null);
++    }
++
+     [RelayCommand]
+     private void Ok()
+     {
+diff --git a/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesWindow.cs b/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesWindow.cs
+index 9c0f076..7ea7b5c 100644
+--- a/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesWindow.cs
++++ b/src/ui/Features/Tools/ImproveTimeCodes/ImproveTimeCodesWindow.cs
+@@ -39,7 +39,7 @@ public class ImproveTimeCodesWindow : Window
+         MinWidth = 900;
+         MinHeight = 560;
+         // The Edit dialogs' styles: compact fields, a dimmed disabled primary (Align while aligning)
+-        EditorChrome.ApplyWindow(this, EditorWindowStyles.Dialog);
++        EditorChrome.ApplyWindow(this, EditorWindowStyles.Dialog | EditorWindowStyles.TextToolToggles);
+         AddStyles(Styles);
+         vm.Window = this;
+         DataContext = vm;
+@@ -467,7 +467,7 @@ public class ImproveTimeCodesWindow : Window
+         tableView.Width = double.NaN;
+         tableView.Height = double.NaN;
+         tableView.DataContext = vm;
+-        tableView.ItemsSource = vm.Rows;
++        tableView.ItemsSource = vm.VisibleRows;
+         tableView.Bind(SelectingItemsControl.SelectedItemProperty, new Binding(nameof(vm.SelectedRow)) { Source = vm, Mode = BindingMode.TwoWay });
+         AutomationProperties.SetName(tableView, Se.Language.General.Lines);
+ 
+@@ -540,7 +540,66 @@ public class ImproveTimeCodesWindow : Window
+             ToolTip.SetTip(tableView, $"{l.ApplyHint}{System.Environment.NewLine}{System.Environment.NewLine}{l.Heard}: {l.HeardHint}");
+         }
+ 
+-        return EditorChrome.MakeListFrame(tableView);
++        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 6 };
++        layout.Add(BuildFilterBar(vm), 0, 0);
++        layout.Add(EditorChrome.MakeListFrame(tableView), 1, 0);
++        return layout;
++    }
++
++    /// <summary>
++    /// "Show:" All · Large move · Heard where it was · Kept - shift too large · Kept - aligner failed.
++    /// Each group is a toggle with its count; a group with no lines is greyed out.
++    /// </summary>
++    private static Control BuildFilterBar(ImproveTimeCodesViewModel vm)
++    {
++        var l = Se.Language.Tools.ImproveTimeCodes;
++
++        ToggleButton Chip(string textProperty, string checkedProperty, string? enabledProperty)
++        {
++            var chip = new ToggleButton
++            {
++                VerticalAlignment = VerticalAlignment.Center,
++                [!ContentControl.ContentProperty] = new Binding(textProperty) { Source = vm },
++                [!ToggleButton.IsCheckedProperty] = new Binding(checkedProperty) { Source = vm, Mode = BindingMode.TwoWay },
++            };
++            if (enabledProperty != null)
++            {
++                chip[!IsEnabledProperty] = new Binding(enabledProperty) { Source = vm };
++            }
++
++            chip.Classes.Add("tool");
++            return chip;
++        }
++
++        var label = new TextBlock
++        {
++            Text = l.FilterShow,
++            VerticalAlignment = VerticalAlignment.Center,
++            Foreground = EditorChrome.DimTextBrush,
++            FontSize = EditorChrome.FieldFontSize,
++        };
++
++        var bar = new StackPanel
++        {
++            Orientation = Orientation.Horizontal,
++            Spacing = 6,
++            Children =
++            {
++                label,
++                Chip(nameof(vm.FilterAllText), nameof(vm.FilterAll), null),
++                Chip(nameof(vm.FilterLargeMoveText), nameof(vm.FilterLargeMove), nameof(vm.HasLargeMove)),
++                Chip(nameof(vm.FilterDisputedText), nameof(vm.FilterDisputed), nameof(vm.HasDisputed)),
++                Chip(nameof(vm.FilterShiftTooLargeText), nameof(vm.FilterShiftTooLarge), nameof(vm.HasShiftTooLarge)),
++                Chip(nameof(vm.FilterFailedText), nameof(vm.FilterFailed), nameof(vm.HasFailed)),
++            },
++        };
++
++        if (Se.Settings.Appearance.ShowHints)
++        {
++            ToolTip.SetTip(bar, l.FilterShowHint);
++        }
++
++        return bar;
+     }
+ 
+     /// <summary>
+@@ -573,6 +632,15 @@ public class ImproveTimeCodesWindow : Window
+             .BindIsEnabled(vm, nameof(vm.IsIdle));
+         buttonAlign.MinWidth = 130;
+ 
++        var buttonAcceptAll = UiUtil.MakeButton(Se.Language.Tools.ImproveTimeCodes.AcceptAll, vm.AcceptAllCommand)
++            .WithIconLeft("fa-solid fa-check-double")
++            .BindIsEnabled(vm, nameof(vm.CanAcceptAll));
++        buttonAcceptAll.MinWidth = 130;
++        if (Se.Settings.Appearance.ShowHints)
++        {
++            ToolTip.SetTip(buttonAcceptAll, Se.Language.Tools.ImproveTimeCodes.AcceptAllHint);
++        }
++
+         var buttonOk = UiUtil.MakeButtonOk(vm.OkCommand);
+         buttonOk.Bind(IsEnabledProperty, new Binding(nameof(vm.HasResult)) { Source = vm });
+         var buttonCancel = UiUtil.MakeButtonCancel(vm.CancelCommand);
+@@ -607,7 +675,7 @@ public class ImproveTimeCodesWindow : Window
+             [!IsVisibleProperty] = new Binding("!" + nameof(vm.IsAligning)) { Source = vm },
+         };
+ 
+-        return EditorChrome.MakeButtonBar(status, buttonAlign, buttonCancel, buttonOk);
++        return EditorChrome.MakeButtonBar(status, buttonAcceptAll, buttonAlign, buttonCancel, buttonOk);
+     }
+ 
+     /// <summary>
+diff --git a/src/ui/Logic/Config/Language/Tools/LanguageBatchConvert.cs b/src/ui/Logic/Config/Language/Tools/LanguageBatchConvert.cs
+index ca17349..fc91986 100644
+--- a/src/ui/Logic/Config/Language/Tools/LanguageBatchConvert.cs
++++ b/src/ui/Logic/Config/Language/Tools/LanguageBatchConvert.cs
+@@ -98,6 +98,11 @@ public class LanguageBatchConvert
+     public string XNotProcessed { get; set; }
+     public string RemoveUnicodeControlCharactersTitle { get; set; }
+     public string RemoveUnicodeControlCharactersInfo { get; set; }
++    public string ImproveTimeCodesTitle { get; set; }
++    public string ImproveTimeCodesInfo { get; set; }
++    public string ImproveTimeCodesNoVideo { get; set; }
++    public string ImproveTimeCodesNotInstalledX { get; set; }
++    public string ImproveTimeCodesModelsMissingX { get; set; }
+     public string SavePresetDotDotDot { get; set; }
+     public string DeletePreset { get; set; }
+     public string PresetName { get; set; }
+@@ -208,6 +213,11 @@ public class LanguageBatchConvert
+         XConvertedYFailedInZ = "{0:#,###,##0} converted, {1:#,###,##0} failed in {2}";
+         XNotProcessed = "{0:#,###,##0} not processed";
+         RemoveUnicodeControlCharactersTitle = "Remove Unicode control characters";
++        ImproveTimeCodesTitle = "Improve time codes (forced alignment)";
++        ImproveTimeCodesInfo = "Re-times every line with forced alignment against the video file with the same name as the subtitle file (e.g. Movie.srt + Movie.mkv), using the settings last used in Tools -> Improve time codes, and accepts every suggested change - including the lines it would ask you to check, except the ones speech-to-text heard where they already were (\"Heard where it was\"), which keep their time.\n\nThe engine and models must already be installed: open Improve time codes once on any file to download them.";
++        ImproveTimeCodesNoVideo = "Improve time codes: no video file with the same name as the subtitle file";
++        ImproveTimeCodesNotInstalledX = "{0} is not installed - open Tools -> Improve time codes once to download it";
++        ImproveTimeCodesModelsMissingX = "models not downloaded: {0} - open Tools -> Improve time codes once to download them";
+         RemoveUnicodeControlCharactersInfo = "Removes the invisible Unicode direction control characters (LRM, RLM, LRE, RLE, PDF, LRO and RLO) from the text, and replaces no-break spaces with normal spaces.";
+         SavePresetDotDotDot = "Save preset...";
+         DeletePreset = "Delete preset";
+diff --git a/src/ui/Logic/Config/Language/Tools/LanguageImproveTimeCodes.cs b/src/ui/Logic/Config/Language/Tools/LanguageImproveTimeCodes.cs
+index f70378c..ad88458 100644
+--- a/src/ui/Logic/Config/Language/Tools/LanguageImproveTimeCodes.cs
++++ b/src/ui/Logic/Config/Language/Tools/LanguageImproveTimeCodes.cs
+@@ -61,6 +61,15 @@ public class LanguageImproveTimeCodes
+     public string PlayPause { get; set; }
+     public string PlayAligned { get; set; }
+     public string PlayAlignedHint { get; set; }
++    public string AcceptAll { get; set; }
++    public string AcceptAllHint { get; set; }
++    public string FilterShow { get; set; }
++    public string FilterShowHint { get; set; }
++    public string FilterAllX { get; set; }
++    public string FilterLargeMoveX { get; set; }
++    public string FilterDisputedX { get; set; }
++    public string FilterShiftTooLargeX { get; set; }
++    public string FilterFailedX { get; set; }
+     public string ApplyHint { get; set; }
+ 
+     public LanguageImproveTimeCodes()
+@@ -124,6 +133,15 @@ public class LanguageImproveTimeCodes
+         PlayPause = "Play / pause";
+         PlayAligned = "Aligned";
+         PlayAlignedHint = "Play the selected line with its aligned time codes";
++        AcceptAll = "Accept all";
++        FilterShow = "Show:";
++        FilterShowHint = "List only the lines in the picked groups - the ones the aligner was not sure of - in time order. Pick none (All) to list every line.";
++        FilterAllX = "All ({0})";
++        FilterLargeMoveX = "Large move ({0})";
++        FilterDisputedX = "Heard where it was ({0})";
++        FilterShiftTooLargeX = "Kept - shift too large ({0})";
++        FilterFailedX = "Kept - aligner failed ({0})";
++        AcceptAllHint = "Tick Apply on every line with a proposed move, including the ones left unticked to check - except \"Heard where it was\" lines, which keep their time";
+         ApplyHint = "Untick a line to keep its original time codes. Double-click a line to play it. Lines can also be moved or resized in the aligned waveform.";
+     }
+ }
