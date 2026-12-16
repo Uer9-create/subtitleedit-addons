@@ -1,0 +1,507 @@
+diff --git a/src/ui/Features/Tools/AiReview/AiReviewViewModel.cs b/src/ui/Features/Tools/AiReview/AiReviewViewModel.cs
+index 167f72960..fe8dc19c2 100644
+--- a/src/ui/Features/Tools/AiReview/AiReviewViewModel.cs
++++ b/src/ui/Features/Tools/AiReview/AiReviewViewModel.cs
+@@ -21,6 +21,7 @@ using System.Threading;
+ using System.Threading.Tasks;
+ using Nikse.SubtitleEdit.UiLogic.LlamaCpp;
+ using Nikse.SubtitleEdit.UiLogic.Translate;
++using Nikse.SubtitleEdit.UiLogic.Translate.LlamaCppAdvanced;
+ 
+ namespace Nikse.SubtitleEdit.Features.Tools.AiReview;
+ 
+@@ -36,6 +37,7 @@ public partial class AiReviewViewModel : ObservableObject
+     [ObservableProperty] private string _openAiCompatibleUrl;
+     [ObservableProperty] private string _openAiCompatibleModel;
+     [ObservableProperty] private string _openAiCompatibleApiKey;
++    [ObservableProperty] private string _openAiCompatibleExtraRequestJson;
+     [ObservableProperty] private int _requestDelaySeconds;
+     [ObservableProperty] private ObservableCollection<LlamaCppModelDisplay> _llamaCppModels;
+     [ObservableProperty] private LlamaCppModelDisplay? _selectedLlamaCppModel;
+@@ -109,6 +111,7 @@ public partial class AiReviewViewModel : ObservableObject
+         OpenAiCompatibleUrl = Se.Settings.Tools.AiReview.OpenAiCompatibleUrl;
+         OpenAiCompatibleModel = Se.Settings.Tools.AiReview.OpenAiCompatibleModel;
+         OpenAiCompatibleApiKey = Se.Settings.Tools.AiReview.OpenAiCompatibleApiKey;
++        OpenAiCompatibleExtraRequestJson = Se.Settings.Tools.AiReview.OpenAiCompatibleExtraRequestJson ?? string.Empty;
+         RequestDelaySeconds = Se.Settings.Tools.AiReview.RequestDelaySeconds;
+         LlamaCppModels = new ObservableCollection<LlamaCppModelDisplay>();
+         SelectedLlamaCppModel = LlamaCppDownloadHelper.PopulateModels(
+@@ -340,6 +343,7 @@ public partial class AiReviewViewModel : ObservableObject
+         settings.OpenAiCompatibleUrl = OpenAiCompatibleUrl.Trim();
+         settings.OpenAiCompatibleModel = OpenAiCompatibleModel.Trim();
+         settings.OpenAiCompatibleApiKey = OpenAiCompatibleApiKey.Trim();
++        settings.OpenAiCompatibleExtraRequestJson = OpenAiCompatibleExtraRequestJson.Trim();
+         settings.RequestDelaySeconds = RequestDelaySeconds;
+         Se.SaveSettings();
+     }
+@@ -353,6 +357,29 @@ public partial class AiReviewViewModel : ObservableObject
+     /// </summary>
+     private async Task<EngineTarget?> PrepareEngineAsync(Window owner, Action? onServerStarting = null)
+     {
++        if (SelectedEngine == SeAiReview.EngineLlamaCpp && _headless)
++        {
++            // Batch convert: never download or ask - a missing engine/model is this file's error.
++            var model = SelectedLlamaCppModel?.Model;
++            if (model == null || !LlamaCppServerManager.IsEngineInstalled() || !LlamaCppServerManager.IsModelInstalled(model))
++            {
++                _headlessError = string.Format(Se.Language.Tools.BatchConvert.AiReviewNotReadyX, SeAiReview.EngineLlamaCpp);
++                return null;
++            }
++
++            try
++            {
++                await LlamaCppServerManager.EnsureServerRunningAsync(model, CancellationToken.None);
++            }
++            catch (Exception e)
++            {
++                _headlessError = string.Format(Se.Language.Tools.AiReview.EngineError, e.Message);
++                return null;
++            }
++
++            return new EngineTarget(LlamaCppServerManager.ApiUrl, string.Empty, null);
++        }
++
+         if (SelectedEngine == SeAiReview.EngineLlamaCpp)
+         {
+             var display = SelectedLlamaCppModel;
+@@ -404,15 +431,19 @@ public partial class AiReviewViewModel : ObservableObject
+     [RelayCommand]
+     private async Task Review()
+     {
+-        if (IsReviewing || Window == null)
++        if (IsReviewing || (Window == null && !_headless))
+         {
+             return;
+         }
+ 
+-        SaveSettings();
++        if (!_headless)
++        {
++            SaveSettings();
++        }
++
+         var l = Se.Language.Tools.AiReview;
+ 
+-        var target = await PrepareEngineAsync(Window, () =>
++        var target = await PrepareEngineAsync(Window!, () =>
+         {
+             IsReviewing = true;
+             StatusText = "llama.cpp...";
+@@ -424,10 +455,34 @@ public partial class AiReviewViewModel : ObservableObject
+             return;
+         }
+ 
++        // Extra request JSON (OpenAI-compatible only): checked up front, so a typo is reported
++        // once instead of as a failed request per chunk.
++        var extraRequestJson = SelectedEngine == SeAiReview.EngineOpenAiCompatible
++            ? (OpenAiCompatibleExtraRequestJson ?? string.Empty).Trim()
++            : string.Empty;
++        var extraRequestJsonError = LlamaCppAdvancedClient.ValidateRequestJson(extraRequestJson);
++        if (extraRequestJsonError != null)
++        {
++            IsReviewing = false;
++            StatusText = string.Empty;
++            if (_headless)
++            {
++                _headlessError = Se.Language.Translate.ExtraRequestJson + ": " + extraRequestJsonError;
++            }
++            else
++            {
++                await MessageBox.Show(Window!, Se.Language.Translate.ExtraRequestJson, extraRequestJsonError, MessageBoxButtons.OK, MessageBoxIcon.Error);
++            }
++
++            return;
++        }
++
+         IsReviewing = true;
+         var (url, model, apiKey) = target;
+ 
+-        _cancellationTokenSource = new CancellationTokenSource();
++        _cancellationTokenSource = _headless
++            ? CancellationTokenSource.CreateLinkedTokenSource(_headlessCancellation)
++            : new CancellationTokenSource();
+         var ct = _cancellationTokenSource.Token;
+ 
+         ClearSuggestions();
+@@ -459,7 +514,7 @@ public partial class AiReviewViewModel : ObservableObject
+         var chunks = AiReviewChunker.BuildChunks(lines, Se.Settings.Tools.AiReview.MaxLinesPerBatch);
+         var systemPrompt = AiReviewProtocol.BuildSystemPrompt(Se.Settings.Tools.AiReview.Prompt, GetLanguageDisplayName(_languageCode), Se.Settings.Tools.AiReview.Context);
+ 
+-        using var client = new AiReviewClient();
++        using var client = new AiReviewClient { ExtraRequestJson = extraRequestJson };
+         var processedLines = 0;
+         var consecutiveErrors = 0;
+         // Chunks the engine never answered. Counting their lines as reviewed let a run with an
+@@ -518,6 +573,13 @@ public partial class AiReviewViewModel : ObservableObject
+                         reply = await ChatWithDelayAsync(userContent);
+                         Se.WriteToolsLog($"AI review retry reply (lines {chunk.Lines[0].Number}-{chunk.Lines[^1].Number}): {reply}");
+                         changes = AiReviewProtocol.ParseChanges(reply, editableLines, logGuard);
++                        if (_headless && changes.Count == 0 && AiReviewProtocol.ExtractJsonObject(reply) == null)
++                        {
++                            // Batch: two replies without JSON leave these lines unreviewed - count the
++                            // chunk as failed so the file is not saved looking fully proofread.
++                            Se.WriteToolsLog($"AI review: no JSON in retry reply either for lines {chunk.Lines[0].Number}-{chunk.Lines[^1].Number} - chunk failed", true);
++                            failedChunks++;
++                        }
+                     }
+ 
+                     consecutiveErrors = 0;
+@@ -528,8 +590,16 @@ public partial class AiReviewViewModel : ObservableObject
+                     failedChunks++;
+                     if (consecutiveErrors >= 3)
+                     {
+-                        await MessageBox.Show(Window, Se.Language.General.Error,
+-                            string.Format(l.EngineError, e.Message), MessageBoxButtons.OK, MessageBoxIcon.Error);
++                        if (_headless)
++                        {
++                            _headlessError = string.Format(l.EngineError, e.Message);
++                        }
++                        else
++                        {
++                            await MessageBox.Show(Window!, Se.Language.General.Error,
++                                string.Format(l.EngineError, e.Message), MessageBoxButtons.OK, MessageBoxIcon.Error);
++                        }
++
+                         break;
+                     }
+                 }
+@@ -550,7 +620,13 @@ public partial class AiReviewViewModel : ObservableObject
+                 ? l.NoIssuesFound
+                 : string.Format(l.ReviewDone, _allSuggestions.Count, processedLines);
+ 
+-            if (failedChunks > 0 && Window != null)
++            if (failedChunks > 0 && _headless)
++            {
++                // A file with lines the engine never answered is not "reviewed" - fail it rather
++                // than save a partly proofread file that looks finished.
++                _headlessError ??= string.Format(l.EngineError, $"{failedChunks} chunk(s) could not be reviewed");
++            }
++            else if (failedChunks > 0 && Window != null)
+             {
+                 await MessageBox.Show(Window, Se.Language.General.Error,
+                     string.Format(l.EngineError, $"{failedChunks} chunk(s) could not be reviewed"),
+@@ -560,6 +636,11 @@ public partial class AiReviewViewModel : ObservableObject
+         catch (OperationCanceledException)
+         {
+             StatusText = string.Format(l.ReviewDone, _allSuggestions.Count, processedLines);
++            if (_headless && !_headlessCancellation.IsCancellationRequested)
++            {
++                // Not a Stop - the request itself timed out.
++                _headlessError = string.Format(l.EngineError, "the request timed out");
++            }
+         }
+         finally
+         {
+@@ -681,6 +762,14 @@ public partial class AiReviewViewModel : ObservableObject
+             return;
+         }
+ 
++        if (_headless && OnlyBracketCasingDiffers(before, after))
++        {
++            // Batch: a fix that only re-cases [sound descriptions] is a house-style call, not an
++            // error - and models do it even when told not to. Keep the line as it is.
++            Se.WriteToolsLog($"AI review: dropped change for line {change.Number} - only the casing inside [brackets] changed (\"{before}\" -> \"{after}\")", true);
++            return;
++        }
++
+         if (!AiReviewProtocol.TagsMatch(before, after))
+         {
+             Se.WriteToolsLog($"AI review: dropped change for line {change.Number} - formatting tags were altered (\"{before}\" -> \"{after}\")", true);
+@@ -1022,6 +1111,61 @@ public partial class AiReviewViewModel : ObservableObject
+         }
+     }
+ 
++    // Batch convert: the Review button's run without the window, followed by Ok with the fixes the
++    // window ticks by default.
++    private bool _headless;
++    private string? _headlessError;
++    private CancellationToken _headlessCancellation;
++    private Action<string>? _headlessStatus;
++
++    partial void OnStatusTextChanged(string value) => _headlessStatus?.Invoke(value);
++
++    /// <summary>True when the two texts are the same apart from letter case inside [square brackets].</summary>
++    internal static bool OnlyBracketCasingDiffers(string before, string after)
++    {
++        static string Normalize(string text) => System.Text.RegularExpressions.Regex.Replace(
++            text.Trim(), @"\[[^\]\r\n]*\]", m => m.Value.ToLowerInvariant());
++
++        return before.Trim() != after.Trim() && Normalize(before) == Normalize(after);
++    }
++
++    /// <summary>
++    /// Reviews <paramref name="subtitle"/> with the engine, model, prompt and context last used in
++    /// the AI review window and applies every fix the window ticks by default - the ones it flags
++    /// (large change, or barely resembling the line) are left out. Never asks anything: a missing
++    /// engine/model or an engine that does not answer is an error for this file. Returns a copy of
++    /// the subtitle with the fixes, how many were applied and left out, or the error.
++    /// </summary>
++    public async Task<(Subtitle? Subtitle, int Applied, int Skipped, string? Error)> ReviewAndAcceptAsync(
++        Subtitle subtitle,
++        SubtitleFormat? subtitleFormat,
++        Action<string>? status,
++        CancellationToken cancellationToken)
++    {
++        _headless = true;
++        _headlessError = null;
++        _headlessCancellation = cancellationToken;
++        _headlessStatus = status;
++        Initialize(subtitle, subtitleFormat);
++        try
++        {
++            await Review();
++        }
++        finally
++        {
++            _headlessStatus = null;
++        }
++
++        cancellationToken.ThrowIfCancellationRequested();
++        if (_headlessError != null)
++        {
++            return (null, 0, 0, _headlessError);
++        }
++
++        var applied = ApplySelectedSuggestions();
++        return (applied, _appliedCount, _allSuggestions.Count(s => !s.IsSelected), null);
++    }
++
+     /// <summary>
+     /// Writes the checked fixes and closes - the Ok half of the Ok/Apply pair, so finishing on the
+     /// last pass is one click rather than Apply followed by a separate close.
+diff --git a/src/ui/Features/Tools/AiReview/AiReviewWindow.cs b/src/ui/Features/Tools/AiReview/AiReviewWindow.cs
+index d6da7e262..964d8943f 100644
+--- a/src/ui/Features/Tools/AiReview/AiReviewWindow.cs
++++ b/src/ui/Features/Tools/AiReview/AiReviewWindow.cs
+@@ -99,12 +99,19 @@ public class AiReviewWindow : Window
+         };
+         ToolTip.SetTip(iconDelay, Se.Language.Translate.DelayInSecondsBetweenRequests);
+ 
++        // Extra request JSON, as in auto-translate's advanced settings - e.g. a local Qwen server's
++        // {"chat_template_kwargs": {"enable_thinking": false}}.
++        var textBoxOpenAiExtraJson = Field(UiUtil.MakeTextBox(180, vm, nameof(vm.OpenAiCompatibleExtraRequestJson))
++            .WithAccessibleName(Se.Language.Translate.ExtraRequestJson));
++        textBoxOpenAiExtraJson.PlaceholderText = Se.Language.Translate.ExtraRequestJson;
++        ToolTip.SetTip(textBoxOpenAiExtraJson, Se.Language.Translate.ExtraRequestJson + System.Environment.NewLine + Se.Language.Translate.ExtraRequestJsonHint);
++
+         var panelOpenAiCompatible = new StackPanel
+         {
+             Orientation = Orientation.Horizontal,
+             Spacing = 6,
+             VerticalAlignment = VerticalAlignment.Center,
+-            Children = { textBoxOpenAiUrl, textBoxOpenAiModel, panelOpenAiApiKey, iconDelay, numericDelay },
++            Children = { textBoxOpenAiUrl, textBoxOpenAiModel, panelOpenAiApiKey, iconDelay, numericDelay, textBoxOpenAiExtraJson },
+         };
+         panelOpenAiCompatible.Bind(IsVisibleProperty, new Binding(nameof(vm.IsOpenAiCompatibleVisible)));
+ 
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConvertConfig.cs b/src/ui/Features/Tools/BatchConvert/BatchConvertConfig.cs
+index d3b721027..10ba3ac60 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConvertConfig.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConvertConfig.cs
+@@ -75,6 +75,7 @@ public class BatchConvertConfig
+     public SnapTimeCodesToFramesSettings SnapTimeCodesToFrames { get; set; }
+     public ConvertColorsToDialogSettings ConvertColorsToDialog { get; set; }
+     public RemoveUnicodeControlCharactersSettings RemoveUnicodeControlCharacters { get; set; }
++    public AiReviewSettings AiReview { get; set; }
+     public RenumberSettings Renumber { get; set; }
+     public MergeContinuationLinesSettings MergeContinuationLines { get; set; }
+     public ConvertActorsSettings ConvertActors { get; set; }
+@@ -125,6 +126,7 @@ public class BatchConvertConfig
+         SnapTimeCodesToFrames = new SnapTimeCodesToFramesSettings();
+         ConvertColorsToDialog = new ConvertColorsToDialogSettings();
+         RemoveUnicodeControlCharacters = new RemoveUnicodeControlCharactersSettings();
++        AiReview = new AiReviewSettings();
+         Renumber = new RenumberSettings();
+         MergeContinuationLines = new MergeContinuationLinesSettings();
+         ConvertActors = new ConvertActorsSettings();
+@@ -505,6 +507,11 @@ public class BatchConvertConfig
+         public bool IsActive { get; set; }
+     }
+ 
++    public class AiReviewSettings
++    {
++        public bool IsActive { get; set; }
++    }
++
+     public class RunPluginSettings
+     {
+         public bool IsActive { get; set; }
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConvertFunction.cs b/src/ui/Features/Tools/BatchConvert/BatchConvertFunction.cs
+index c31ff80a1..5f0b888c1 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConvertFunction.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConvertFunction.cs
+@@ -47,6 +47,7 @@ public partial class BatchConvertFunction : ObservableObject
+             MakeFunction(BatchConvertFunctionType.ChangeFrameRate, Se.Language.General.ChangeFrameRate, ViewChangeFrameRate.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.ChangeSpeed, Se.Language.General.ChangeSpeed, ViewChangeSpeed.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.ChangeCasing, Se.Language.General.ChangeCasing, ViewChangeCasing.Make(vm), activeFunctions),
++            MakeFunction(BatchConvertFunctionType.AiReview, Se.Language.Tools.BatchConvert.AiReviewTitle, ViewAiReview.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.BeautifyTimeCodes, Se.Language.Tools.BeautifyTimeCodes.Title, ViewBeautifyTimeCodes.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.SnapTimeCodesToFrames, Se.Language.Main.Menu.SnapAllTimesToFrames, ViewSnapTimeCodesToFrames.Make(vm), activeFunctions),
+             MakeFunction(BatchConvertFunctionType.BridgeGaps, Se.Language.General.BridgeGaps, ViewBridgeGaps.Make(vm), activeFunctions),
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConvertFunctionType.cs b/src/ui/Features/Tools/BatchConvert/BatchConvertFunctionType.cs
+index 9286d00f2..81e0b6607 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConvertFunctionType.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConvertFunctionType.cs
+@@ -39,4 +39,5 @@ public enum BatchConvertFunctionType
+     ConvertActors,
+     RunPlugin,
+     MergeTranslationWithOriginal,
++    AiReview,
+ }
+\ No newline at end of file
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConvertViewModel.cs b/src/ui/Features/Tools/BatchConvert/BatchConvertViewModel.cs
+index cc6f5cdbc..626b54368 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConvertViewModel.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConvertViewModel.cs
+@@ -4104,6 +4104,11 @@ public partial class BatchConvertViewModel : ObservableObject, IClosingCleanup
+                 IsActive = activeFunctions.Contains(BatchConvertFunctionType.RemoveUnicodeControlCharacters),
+             },
+ 
++            AiReview = new BatchConvertConfig.AiReviewSettings
++            {
++                IsActive = activeFunctions.Contains(BatchConvertFunctionType.AiReview),
++            },
++
+             Renumber = new BatchConvertConfig.RenumberSettings
+             {
+                 IsActive = activeFunctions.Contains(BatchConvertFunctionType.Renumber),
+diff --git a/src/ui/Features/Tools/BatchConvert/BatchConverter.cs b/src/ui/Features/Tools/BatchConvert/BatchConverter.cs
+index 410fe45b9..2025d04be 100644
+--- a/src/ui/Features/Tools/BatchConvert/BatchConverter.cs
++++ b/src/ui/Features/Tools/BatchConvert/BatchConverter.cs
+@@ -25,6 +25,8 @@ using Nikse.SubtitleEdit.UiLogic.BatchConvert;
+ using Nikse.SubtitleEdit.Features.Tools.ChangeCasing;
+ using Nikse.SubtitleEdit.Features.Tools.ConvertActors;
+ using Nikse.SubtitleEdit.Features.Tools.FixCommonErrors;
++using Nikse.SubtitleEdit.Features.Tools.AiReview;
++using Microsoft.Extensions.DependencyInjection;
+ using Nikse.SubtitleEdit.Features.Tools.MergeContinuationLines;
+ using Nikse.SubtitleEdit.Features.Tools.MergeSubtitlesWithSameTimeCodes;
+ using Nikse.SubtitleEdit.Features.Tools.MergeTwoSubtitles;
+@@ -2616,6 +2618,7 @@ public class BatchConverter : IBatchConverter, IFixCallbacks
+             if (mergeActive)
+             {
+                 s = await RunTextAndTimeCodeFunctions(s, item);
++                s = await RunAiReview(s, item, cancellationToken);
+                 s = BeautifyTimeCodes(s, item.FileName);
+                 s = SnapTimeCodesToFrames(s, item.FileName);
+                 s = await RunPlugin(s, item, cancellationToken);
+@@ -2647,6 +2650,7 @@ public class BatchConverter : IBatchConverter, IFixCallbacks
+                 s = AssaChangeResolution(s);
+                 s = AssaChangeStyle(s);
+                 s = AssaChangeStyleProperties(s);
++                s = await RunAiReview(s, item, cancellationToken);
+                 s = BeautifyTimeCodes(s, item.FileName);
+                 s = SnapTimeCodesToFrames(s, item.FileName);
+                 s = await RunPlugin(s, item, cancellationToken);
+@@ -2812,6 +2816,41 @@ public class BatchConverter : IBatchConverter, IFixCallbacks
+         return subtitle;
+     }
+ 
++    /// <summary>
++    /// Tools -> AI review with the engine, model, prompt and context last used in that window,
++    /// applying every fix the window ticks by default. Fixes it flags (large change, or barely
++    /// resembling the line - usually a misnumbered reply) are left unapplied and logged.
++    /// </summary>
++    private async Task<Subtitle> RunAiReview(Subtitle subtitle, BatchConvertItem item, CancellationToken cancellationToken)
++    {
++        if (!_config.AiReview.IsActive || subtitle.Paragraphs.Count == 0)
++        {
++            return subtitle;
++        }
++
++        var l = Se.Language.Tools.BatchConvert;
++        var statusBefore = item.Status;
++        var vm = new AiReviewViewModel(Locator.Services.GetRequiredService<IWindowService>());
++        var (reviewed, applied, skipped, error) = await vm.ReviewAndAcceptAsync(
++            subtitle, subtitle.OriginalFormat,
++            status => item.Status = string.IsNullOrEmpty(status) ? statusBefore : l.AiReviewTitle + ": " + status,
++            cancellationToken);
++        item.Status = statusBefore;
++
++        if (reviewed == null || reviewed.Paragraphs.Count != subtitle.Paragraphs.Count)
++        {
++            throw new InvalidOperationException(l.AiReviewTitle + ": " + (error ?? Se.Language.General.Error));
++        }
++
++        Se.WriteToolsLog($"Batch AI review: {item.FileName}: applied {applied} fix(es), left {skipped} flagged fix(es) unapplied", true);
++        for (var i = 0; i < subtitle.Paragraphs.Count; i++)
++        {
++            subtitle.Paragraphs[i].Text = reviewed.Paragraphs[i].Text;
++        }
++
++        return subtitle;
++    }
++
+     private Subtitle RemoveUnicodeControlCharacters(Subtitle subtitle)
+     {
+         if (!_config.RemoveUnicodeControlCharacters.IsActive)
+diff --git a/src/ui/Features/Tools/BatchConvert/FunctionViews/ViewAiReview.cs b/src/ui/Features/Tools/BatchConvert/FunctionViews/ViewAiReview.cs
+new file mode 100644
+index 000000000..3554b3d73
+--- /dev/null
++++ b/src/ui/Features/Tools/BatchConvert/FunctionViews/ViewAiReview.cs
+@@ -0,0 +1,14 @@
++using Avalonia.Controls;
++using Nikse.SubtitleEdit.Logic.Config;
++using Nikse.SubtitleEdit.Logic;
++
++namespace Nikse.SubtitleEdit.Features.Tools.BatchConvert.FunctionViews;
++
++public static class ViewAiReview
++{
++    public static Control Make(BatchConvertViewModel vm)
++    {
++        return FunctionViewChrome.MakePanel(vm, Se.Language.Tools.BatchConvert.AiReviewTitle,
++            EditorChrome.MakeHint(Se.Language.Tools.BatchConvert.AiReviewInfo));
++    }
++}
+diff --git a/src/ui/Logic/Config/Language/Tools/LanguageBatchConvert.cs b/src/ui/Logic/Config/Language/Tools/LanguageBatchConvert.cs
+index ca17349d8..be75b2d96 100644
+--- a/src/ui/Logic/Config/Language/Tools/LanguageBatchConvert.cs
++++ b/src/ui/Logic/Config/Language/Tools/LanguageBatchConvert.cs
+@@ -98,6 +98,9 @@ public class LanguageBatchConvert
+     public string XNotProcessed { get; set; }
+     public string RemoveUnicodeControlCharactersTitle { get; set; }
+     public string RemoveUnicodeControlCharactersInfo { get; set; }
++    public string AiReviewTitle { get; set; }
++    public string AiReviewInfo { get; set; }
++    public string AiReviewNotReadyX { get; set; }
+     public string SavePresetDotDotDot { get; set; }
+     public string DeletePreset { get; set; }
+     public string PresetName { get; set; }
+@@ -208,6 +211,9 @@ public class LanguageBatchConvert
+         XConvertedYFailedInZ = "{0:#,###,##0} converted, {1:#,###,##0} failed in {2}";
+         XNotProcessed = "{0:#,###,##0} not processed";
+         RemoveUnicodeControlCharactersTitle = "Remove Unicode control characters";
++        AiReviewTitle = "AI review (proofread)";
++        AiReviewInfo = "Proofreads every file with Tools -> AI review, using the engine, model, prompt and context last used in that window, and applies every fix the review window would tick for you. Fixes it flags as a large change or as barely resembling the line, and fixes that only re-case [sound descriptions], are left unapplied and written to the tools log. A file the engine could not fully review fails instead of being saved half done.\n\nSet the engine up once in Tools -> AI review first (with llama.cpp, the engine and model must already be downloaded). The Context text is sent with every file - clear it if it only fits another title.";
++        AiReviewNotReadyX = "{0} engine or model is not downloaded - open Tools -> AI review once to set it up";
+         RemoveUnicodeControlCharactersInfo = "Removes the invisible Unicode direction control characters (LRM, RLM, LRE, RLE, PDF, LRO and RLO) from the text, and replaces no-break spaces with normal spaces.";
+         SavePresetDotDotDot = "Save preset...";
+         DeletePreset = "Delete preset";
+diff --git a/src/ui/Logic/Config/SeAiReview.cs b/src/ui/Logic/Config/SeAiReview.cs
+index 29745d9d9..43d1716da 100644
+--- a/src/ui/Logic/Config/SeAiReview.cs
++++ b/src/ui/Logic/Config/SeAiReview.cs
+@@ -9,6 +9,12 @@ public class SeAiReview
+     public string OpenAiCompatibleUrl { get; set; }
+     public string OpenAiCompatibleModel { get; set; }
+     public string OpenAiCompatibleApiKey { get; set; }
++
++    /// <summary>
++    /// Extra fields merged into every OpenAI-compatible request, as a JSON object - e.g.
++    /// {"chat_template_kwargs": {"enable_thinking": false}} to turn a local Qwen server's thinking off.
++    /// </summary>
++    public string OpenAiCompatibleExtraRequestJson { get; set; }
+     public string Prompt { get; set; }
+ 
+     /// <summary>Optional reference information (names, terms, synopsis) appended to every review prompt.</summary>
+@@ -39,6 +45,7 @@ public class SeAiReview
+         OpenAiCompatibleUrl = "http://localhost:1234/v1/chat/completions";
+         OpenAiCompatibleModel = string.Empty;
+         OpenAiCompatibleApiKey = string.Empty;
++        OpenAiCompatibleExtraRequestJson = string.Empty;
+         Prompt = DefaultPrompt;
+         Context = string.Empty;
+         MaxLinesPerBatch = 15;
